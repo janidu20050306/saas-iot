@@ -1,0 +1,132 @@
+version: '3.8'
+
+services:
+  # Database: PostgreSQL + TimescaleDB
+  timescaledb:
+    image: timescale/timescaledb:2.11.0-pg15 # Pinned version
+    container_name: energypulse-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-energypulse}
+      - POSTGRES_USER=${POSTGRES_USER:-ep_admin}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    # ports:
+    #   - "127.0.0.1:5432:5432" # Only accessible from localhost
+    networks:
+      - backend-nw
+    volumes:
+      - ep-db-data:/var/lib/postgresql/data
+      - ./infrastructure/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # In-memory Cache & Messaging: Redis
+  redis:
+    image: redis:7.2-alpine # Pinned version
+    container_name: energypulse-cache
+    restart: unless-stopped
+    # ports:
+    #   - "127.0.0.1:6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    networks:
+      - backend-nw
+    volumes:
+      - ep-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Monitoring: Prometheus
+  prometheus:
+    image: prom/prometheus:v2.47.0 # Pinned version
+    container_name: energypulse-monitoring
+    restart: unless-stopped
+    networks:
+      - backend-nw
+      - frontend-nw
+    volumes:
+      - ./infrastructure/prometheus.yml:/etc/prometheus/prometheus.yml
+    ports:
+      - "127.0.0.1:9090:9090" # Restricted exposure
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Visualization: Grafana
+  grafana:
+    image: grafana/grafana:10.1.5 # Pinned version
+    container_name: energypulse-dashboard
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
+    networks:
+      - frontend-nw
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    volumes:
+      - ep-grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 1G
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  frontend-nw:
+    driver: bridge
+  backend-nw:
+    internal: true # Database/Cache are isolated from the internet
+
+volumes:
+  ep-db-data:
+  ep-redis-data:
+  ep-grafana-data:

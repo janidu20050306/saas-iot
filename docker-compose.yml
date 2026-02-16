@@ -1,0 +1,181 @@
+services:
+  # Ingress: Nginx Reverse Proxy
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: energypulse-gateway
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./infrastructure/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - frontend-nw
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
+    depends_on:
+      - grafana
+      - prometheus
+    deploy:
+      resources:
+        limits:
+          cpus: '0.2'
+          memory: 128M
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Database: PostgreSQL + TimescaleDB
+  timescaledb:
+    image: timescale/timescaledb:2.11.0-pg15
+    container_name: energypulse-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=${POSTGRES_DB:-energypulse}
+      - POSTGRES_USER=${POSTGRES_USER:-ep_admin}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+    # REMOVED HOST PORTS FOR PRODUCTION
+    networks:
+      - backend-nw
+    volumes:
+      - ep-db-data:/var/lib/postgresql/data
+      - ./infrastructure/init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 1G
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # In-memory Cache & Messaging: Redis
+  redis:
+    image: redis:7.2-alpine
+    container_name: energypulse-cache
+    restart: unless-stopped
+    # REMOVED HOST PORTS FOR PRODUCTION
+    command: ["redis-server", "--appendonly", "yes"]
+    networks:
+      - backend-nw
+    volumes:
+      - ep-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Monitoring: Prometheus
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: energypulse-monitoring
+    restart: unless-stopped
+    networks:
+      - backend-nw
+      - frontend-nw
+    volumes:
+      - ./infrastructure/prometheus.yml:/etc/prometheus/prometheus.yml
+    read_only: true
+    # REMOVED DIRECT HOST PORT FOR PRODUCTION
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # Visualization: Grafana
+  grafana:
+    image: grafana/grafana:10.1.5
+    container_name: energypulse-dashboard
+    restart: unless-stopped
+    # REMOVED DIRECT HOST PORT FOR PRODUCTION
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
+      - GF_SERVER_ROOT_URL=%(protocol)s://%(domain)s:%(http_port)s/grafana/
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+    networks:
+      - frontend-nw
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    volumes:
+      - ep-grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 1G
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  frontend-nw:
+    driver: bridge
+  backend-nw:
+    internal: true 
+
+volumes:
+  ep-db-data:
+  ep-redis-data:
+  ep-grafana-data:

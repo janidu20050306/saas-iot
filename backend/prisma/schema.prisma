@@ -1,0 +1,303 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum OrgPlan {
+  starter
+  pro
+  enterprise
+}
+
+model Organization {
+  id                   String     @id @default(uuid())
+  name                 String
+  plan                 OrgPlan    @default(starter)
+  maxDevices          Int        @default(50)
+  dataRetentionDays   Int        @default(90)
+  costPerKwh          Decimal?   @db.Decimal(10, 4)
+  timezone             String     @default("UTC")
+  createdAt            DateTime   @default(now()) @map("created_at")
+  locations            Location[]
+  devices              Device[]
+  readings             Reading[]
+  anomalies            Anomaly[]
+  energyCosts          EnergyCost[]
+  forecasts            Forecast[]
+  insights             Insight[]
+  baselines            Baseline[]
+  dataQualityMetrics   DataQualityMetric[]
+
+  @@map("organizations")
+}
+
+model Location {
+  id            String       @id @default(uuid())
+  orgId         String       @map("org_id")
+  name          String
+  address       String?
+  latitude      Decimal?     @db.Decimal(10, 8)
+  longitude     Decimal?     @db.Decimal(11, 8)
+  timezone      String?
+  businessHours Json?        @map("business_hours")
+  metadata      Json?
+  createdAt     DateTime     @default(now()) @map("created_at")
+  organization  Organization @relation(fields: [orgId], references: [id])
+  devices       Device[]
+  readings      Reading[]
+  anomalies     Anomaly[]
+  energyCosts   EnergyCost[]
+  forecasts     Forecast[]
+  insights      Insight[]
+  baselines     Baseline[]
+
+  @@unique([orgId, name])
+  @@map("locations")
+}
+
+enum DeviceCategory {
+  smart_meter
+  hvac
+  lighting
+  machinery
+  compressor
+  refrigeration
+}
+
+model Device {
+  id                String         @id @default(uuid())
+  locationId        String         @map("location_id")
+  orgId             String         @map("org_id")
+  name              String
+  deviceType        DeviceCategory @map("device_type")
+  manufacturer      String?
+  model             String?
+  lastSeen          DateTime?      @map("last_seen")
+  isActive          Boolean        @default(true) @map("is_active")
+  calibrationFactor Decimal        @default(1.0) @db.Decimal(10, 4) @map("calibration_factor")
+  metadata          Json?
+  createdAt         DateTime       @default(now()) @map("created_at")
+  location          Location       @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  organization      Organization   @relation(fields: [orgId], references: [id])
+  readings          Reading[]
+  anomalies         Anomaly[]
+  forecasts         Forecast[]
+  insights          Insight[]
+  baselines         Baseline[]
+  dataQualityMetrics DataQualityMetric[]
+
+  @@map("devices")
+}
+
+enum DeviceStatus {
+  ok
+  warning
+  critical
+  offline
+}
+
+model Reading {
+  time                DateTime     @id
+  deviceId            String       @map("device_id")
+  locationId          String       @map("location_id")
+  orgId               String       @map("org_id")
+  powerKw             Decimal?     @db.Decimal(12, 3) @map("power_kw")
+  voltageV            Decimal?     @db.Decimal(10, 2) @map("voltage_v")
+  currentA            Decimal?     @db.Decimal(10, 2) @map("current_a")
+  powerFactor         Decimal?     @db.Decimal(3, 2) @map("power_factor")
+  harmonicDistortion  Decimal?     @db.Decimal(5, 2) @map("harmonic_distortion")
+  temperatureC        Decimal?     @db.Decimal(5, 2) @map("temperature_c")
+  humidityPercent     Decimal?     @db.Decimal(5, 2) @map("humidity_percent")
+  status              DeviceStatus @default(ok)
+  dataQualityScore    Decimal?     @db.Decimal(3, 2) @map("data_quality_score")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  device              Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  location            Location     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  organization        Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@index([deviceId, time(sort: Desc)])
+  @@index([locationId, time(sort: Desc)])
+  @@index([orgId, time(sort: Desc)])
+  @@map("readings")
+}
+
+enum AnomalyCategory {
+  spike
+  drop
+  drift
+  offline
+  harmonic_distortion
+  power_factor_degradation
+  equipment_failure_risk
+}
+
+enum AnomalySeverity {
+  low
+  medium
+  high
+  critical
+}
+
+model Anomaly {
+  id               String          @id @default(uuid())
+  deviceId         String          @map("device_id")
+  locationId       String          @map("location_id")
+  orgId            String          @map("org_id")
+  anomalyType      AnomalyCategory? @map("anomaly_type")
+  severity         AnomalySeverity @map("severity")
+  value            Decimal?        @db.Decimal(12, 3)
+  baseline         Decimal?        @db.Decimal(12, 3)
+  deviationPercent Decimal?        @db.Decimal(5, 2) @map("deviation_percent")
+  message          String?
+  mlConfidence     Decimal?        @db.Decimal(3, 2) @map("ml_confidence")
+  isAcknowledged   Boolean         @default(false) @map("is_acknowledged")
+  rootCause        String?         @map("root_cause")
+  recommendation   String?
+  timestamp        DateTime
+  resolvedAt       DateTime?       @map("resolved_at")
+  resolutionNotes  String?         @map("resolution_notes")
+  createdAt        DateTime        @default(now()) @map("created_at")
+  device           Device          @relation(fields: [deviceId], references: [id])
+  location         Location        @relation(fields: [locationId], references: [id])
+  organization     Organization    @relation(fields: [orgId], references: [id])
+
+  @@index([orgId, timestamp(sort: Desc)])
+  @@index([deviceId, timestamp(sort: Desc)])
+  @@map("anomalies")
+}
+
+model EnergyCost {
+  id            String       @id @default(uuid())
+  orgId         String       @map("org_id")
+  locationId    String       @map("location_id")
+  month         DateTime     @db.Date
+  totalKwh      Decimal?     @db.Decimal(15, 2) @map("total_kwh")
+  totalCost     Decimal?     @db.Decimal(12, 2) @map("total_cost")
+  costPerKwh    Decimal?     @db.Decimal(10, 4) @map("cost_per_kwh")
+  peakHoursCost Decimal?     @db.Decimal(12, 2) @map("peak_hours_cost")
+  offPeakCost   Decimal?     @db.Decimal(12, 2) @map("off_peak_cost")
+  demandCharge  Decimal?     @db.Decimal(12, 2) @map("demand_charge")
+  createdAt     DateTime     @default(now()) @map("created_at")
+  organization  Organization @relation(fields: [orgId], references: [id])
+  location      Location     @relation(fields: [locationId], references: [id])
+
+  @@unique([orgId, locationId, month])
+  @@map("energy_costs")
+}
+
+enum ForecastCategory {
+  hourly
+  daily
+  weekly
+}
+
+model Forecast {
+  id                    String           @id @default(uuid())
+  deviceId              String           @map("device_id")
+  locationId            String           @map("location_id")
+  orgId                 String           @map("org_id")
+  forecastType          ForecastCategory @map("forecast_type")
+  predictedPowerKw      Decimal?       @db.Decimal(12, 3) @map("predicted_power_kw")
+  confidenceIntervalLower Decimal?       @db.Decimal(12, 3) @map("confidence_interval_lower")
+  confidenceIntervalUpper Decimal?       @db.Decimal(12, 3) @map("confidence_interval_upper")
+  modelVersion          String?          @map("model_version")
+  forecastFor           DateTime         @map("forecast_for")
+  createdAt             DateTime         @default(now()) @map("created_at")
+  device                Device           @relation(fields: [deviceId], references: [id])
+  location              Location         @relation(fields: [locationId], references: [id])
+  organization          Organization     @relation(fields: [orgId], references: [id])
+
+  @@index([deviceId, forecastFor])
+  @@map("forecasts")
+}
+
+enum InsightCategory {
+  efficiency_opportunity
+  equipment_failure_risk
+  schedule_optimization
+  renewable_integration
+  demand_response_opportunity
+}
+
+enum InsightPriority {
+  low
+  medium
+  high
+  critical
+}
+
+enum EffortLevel {
+  easy
+  moderate
+  hard
+}
+
+model Insight {
+  id                       String           @id @default(uuid())
+  orgId                    String           @map("org_id")
+  locationId              String           @map("location_id")
+  deviceId                String?          @map("device_id")
+  insightType             InsightCategory? @map("insight_type")
+  priority                 InsightPriority?
+  title                    String?
+  description              String?
+  estimatedSavingsPercent  Decimal?         @db.Decimal(5, 2) @map("estimated_savings_percent")
+  estimatedAnnualSavingsUsd Decimal?        @db.Decimal(12, 2) @map("estimated_annual_savings_usd")
+  implementationEffort     EffortLevel?     @map("implementation_effort")
+  implementationTimeDays   Int?             @map("implementation_time_days")
+  isActionable            Boolean          @default(true) @map("is_actionable")
+  isDismissed             Boolean          @default(false) @map("is_dismissed")
+  mlModelVersion          String?          @map("ml_model_version")
+  createdAt                DateTime         @default(now()) @map("created_at")
+  dismissedAt              DateTime?        @map("dismissed_at")
+  dismissalReason          String?          @map("dismissal_reason")
+  organization             Organization     @relation(fields: [orgId], references: [id])
+  location                 Location         @relation(fields: [locationId], references: [id])
+  device                   Device?          @relation(fields: [deviceId], references: [id])
+
+  @@index([orgId, createdAt(sort: Desc)])
+  @@map("insights")
+}
+
+model Baseline {
+  id              String       @id @default(uuid())
+  deviceId        String       @map("device_id")
+  locationId      String       @map("location_id")
+  orgId           String       @map("org_id")
+  dayOfWeek       Int?         @map("day_of_week")
+  hourOfDay       Int?         @map("hour_of_day")
+  expectedPowerKw Decimal?     @db.Decimal(12, 3) @map("expected_power_kw")
+  stdDev          Decimal?     @db.Decimal(12, 3) @map("std_dev")
+  minPowerKw      Decimal?     @db.Decimal(12, 3) @map("min_power_kw")
+  maxPowerKw      Decimal?     @db.Decimal(12, 3) @map("max_power_kw")
+  sampleCount     Int?         @map("sample_count")
+  lastUpdated     DateTime?    @map("last_seen")
+  updatedAt       DateTime     @default(now()) @map("updated_at")
+  device          Device       @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  location        Location     @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  organization    Organization @relation(fields: [orgId], references: [id])
+
+  @@unique([deviceId, dayOfWeek, hourOfDay])
+  @@map("baselines")
+}
+
+model DataQualityMetric {
+  id                     String       @id @default(uuid())
+  deviceId               String       @map("device_id")
+  orgId                  String       @map("org_id")
+  date                   DateTime     @db.Date
+  missingReadingsPercent Decimal?     @db.Decimal(5, 2) @map("missing_readings_percent")
+  outlierReadingsPercent Decimal?     @db.Decimal(5, 2) @map("outlier_readings_percent")
+  sensorDriftDetected    Boolean      @default(false) @map("sensor_drift_detected")
+  overallScore           Decimal?     @db.Decimal(3, 2) @map("overall_score")
+  createdAt              DateTime     @default(now()) @map("created_at")
+  device                 Device       @relation(fields: [deviceId], references: [id])
+  organization           Organization @relation(fields: [orgId], references: [id])
+
+  @@unique([deviceId, date])
+  @@map("data_quality_metrics")
+}
